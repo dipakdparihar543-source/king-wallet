@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>KING WALLET</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+import { getFirestore, doc, onSnapshot, updateDoc, increment, collection, setDoc, getDoc, addDoc, serverTimestamp, getDocs, deleteDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+
+const firebaseConfig = {
+    apiKey: "AIzaSyA6mIZMGZ3mAgJ4yppLcquQuZLA-b3zDGk",
+    authDomain: "kingwallet-d300d.firebaseapp.com",
+    projectId: "kingwallet-d300d",
+    storageBucket: "kingwallet-d300d.firebasestorage.app",
+    messagingSenderId: "79592887664",
+    appId: "1:79592887664:web:fadf1e6ed0b56c70baabb5"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+const ADMIN_CODE = "9597"; 
+const BOT_TOKEN = "8581810453:AAFh2Y7uOUaWHU49teDUBuGQ6t1oDgyhH28";
+let currentUser = JSON.parse(localStorage.getItem('ultra_user'));
+
+// --- BOT LOGIC ---
+window.saveTgId = async () => {
+    const tgId = document.getElementById('user-tg-id').value;
+    if(!tgId) return alert("Enter Telegram ID");
+    await updateDoc(doc(db, "users", currentUser.phone), { tgId: tgId });
+    alert("Bot Connected Successfully!");
+    showScreen('main-dashboard');
+};
+
+async function sendBotMsg(text) {
+    const userDoc = await getDoc(doc(db, "users", currentUser.phone));
+    const chatId = userDoc.data().tgId || "6814983577"; 
+    try {
+        await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage?chat_id=${chatId}&text=${encodeURIComponent(text)}`);
+    } catch(e) { console.error("Bot Error"); }
+}
+
+// --- NAVIGATION ---
+window.showScreen = (id) => {
+    document.querySelectorAll('.app-screen').forEach(s => s.classList.add('hidden'));
+    const target = document.getElementById(id);
+    if(target) target.classList.remove('hidden');
+    document.getElementById('sidebar').classList.add('-translate-x-full');
+    if(id === 'history-screen') loadHistory();
+    if(id === 'admin-panel') loadAdminData();
+    if(id === 'api-screen') document.getElementById('my-api-key').value = "KW-" + btoa(currentUser.phone).slice(0,8).toUpperCase();
+};
+
+// --- PIN CHANGE ---
+window.updatePIN = async () => {
+    const np = document.getElementById('new-pin-val').value;
+    if(np.length < 4) return alert("4 Digit PIN needed");
+    await updateDoc(doc(db, "users", currentUser.phone), { pin: np });
+    window.userPin = np;
+    alert("PIN Updated!");
+    showScreen('main-dashboard');
+};
+
+// --- RECEIVER NAME FINDER ---
+window.checkReceiver = async (val) => {
+    const display = document.getElementById('receiver-name-display');
+    if(val.length === 10) {
+        const docSnap = await getDoc(doc(db, "users", val));
+        if(docSnap.exists()) {
+            display.innerText = "Receiver: " + docSnap.data().name;
+            display.className = "text-[10px] text-emerald-500 font-bold mt-1";
+            window.validReceiver = true;
+        } else {
+            display.innerText = "User Not Registered!";
+            display.className = "text-[10px] text-red-500 font-bold mt-1";
+            window.validReceiver = false;
+        }
+    } else { display.innerText = ""; window.validReceiver = false; }
+};
+
+// --- TRANSACTION & KEYBOARD LOGIC ---
+window.handlePIN = async () => {
+    const val = document.getElementById('input-pin').value;
+    const userName = currentUser?.name || "User"; // Safe fallback to avoid Firebase error
+
+    if (window.currentTask === 'ADMIN') {
+        if(val === ADMIN_CODE) showScreen('admin-panel'); else alert("Wrong Admin PIN");
+    } 
+    else if (window.currentTask === 'ADJUST_FUND') {
+        const { ph, type } = window.adminTaskData;
+        let final = type === 'add' ? Number(val) : -Number(val);
+        await updateDoc(doc(db, "users", ph), { balance: increment(final) });
+        loadAdminData();
+    }
+    else if (val === window.userPin) {
+        const tid = "TX" + Date.now();
+        if (window.currentTask === 'DEPOSIT') {
+            const amt = Number(document.getElementById('dep-amt').value);
+            const utr = document.getElementById('dep-utr').value || "N/A";
+            const reqRef = await addDoc(collection(db, "requests"), { type: 'DEPOSIT', phone: currentUser.phone, name: userName, amt, utr, status: 'PENDING', timestamp: serverTimestamp() });
+            await addDoc(collection(db, "history"), { owner: currentUser.phone, amt, type: 'DEPOSIT', to: 'Wallet', status: 'PENDING', txnId: tid, reqId: reqRef.id, timestamp: serverTimestamp() });
+            sendBotMsg(`📥 Deposit: ₹${amt}\nUTR: ${utr}`);
+        } 
+        else if (window.currentTask === 'WITHDRAW') {
+            const amt = Number(document.getElementById('withdraw-amt').value);
+            const upi = document.getElementById('withdraw-upi').value || "N/A";
+            await updateDoc(doc(db, "users", currentUser.phone), { balance: increment(-amt) });
+            const reqRef = await addDoc(collection(db, "requests"), { type: 'WITHDRAW', phone: currentUser.phone, name: userName, amt, upi, status: 'PENDING', timestamp: serverTimestamp() });
+            await addDoc(collection(db, "history"), { owner: currentUser.phone, amt, type: 'WITHDRAW', to: upi, status: 'PENDING', txnId: tid, reqId: reqRef.id, timestamp: serverTimestamp() });
+            sendBotMsg(`📤 Withdraw: ₹${amt}\nUPI: ${upi}`);
+        }
+        else if (window.currentTask === 'PAY') {
+            const { phone, amt } = window.payData;
+            const recSnap = await getDoc(doc(db, "users", phone));
+            const receiverName = recSnap.data().name;
+            await updateDoc(doc(db, "users", currentUser.phone), { balance: increment(-Number(amt)) });
+            await updateDoc(doc(db, "users", phone), { balance: increment(Number(amt)) });
+            await addDoc(collection(db, "history"), { owner: currentUser.phone, amt: Number(amt), type: 'SENT', to: receiverName, status: 'SUCCESS', txnId: tid, timestamp: serverTimestamp() });
+            await addDoc(collection(db, "history"), { owner: phone, amt: Number(amt), type: 'RECEIVED', to: userName, status: 'SUCCESS', txnId: tid, timestamp: serverTimestamp() });
+        }
+        showScreen('main-dashboard');
+    } else alert("Invalid PIN!");
+    document.getElementById('pin-modal').classList.add('hidden');
+    document.getElementById('input-pin').value = "";
+};
+
+// --- HISTORY LOGIC ---
+window.loadHistory = async () => {
+    try {
+        const q = query(collection(db, "history"), where("owner", "==", currentUser.phone), orderBy("timestamp", "desc"));
+        const snap = await getDocs(q);
+        const list = document.getElementById('history-list'); list.innerHTML = "";
+        snap.forEach(d => {
+            const h = d.data();
+            const div = document.createElement('div');
+            div.className = "p-4 glass mb-3 flex justify-between items-center border-l-4 " + (h.status==='PENDING'?'border-yellow-500':h.status==='SUCCESS'?'border-emerald-500':'border-red-500') + " tap";
+            div.innerHTML = `<div><h3 class="text-[10px] font-black uppercase">${h.type}</h3><p class="text-[7px] font-black uppercase opacity-50">${h.status}</p></div><div class="text-[11px] font-black">₹${h.amt}</div>`;
+            div.onclick = () => {
+                document.getElementById('rcp-type').innerText = h.type;
+                document.getElementById('rcp-amt').innerText = "₹" + h.amt;
+                document.getElementById('rcp-to').innerText = h.to || "Wallet";
+                document.getElementById('rcp-id').innerText = h.txnId;
+                document.getElementById('rcp-status').innerText = h.status;
+                document.getElementById('receipt-modal').classList.remove('hidden');
+            };
+            list.appendChild(div);
+        });
+    } catch(e) { console.error("History Error"); }
+};
+
+// --- ADMIN CONTROL ---
+window.loadAdminData = async () => {
+    const rSnap = await getDocs(collection(db, "requests"));
+    const uSnap = await getDocs(collection(db, "users"));
+    document.getElementById('admin-dep-list').innerHTML = "";
+    document.getElementById('admin-wit-list').innerHTML = "";
+    document.getElementById('admin-user-list').innerHTML = "";
+    rSnap.forEach(d => {
+        const r = d.data();
+        const html = `<div class="p-4 glass mb-2 flex justify-between items-center text-[10px]">
+            <div><b>${r.name}</b><br>₹${r.amt} | ${r.type === 'DEPOSIT' ? 'UTR: '+r.utr : 'UPI: '+r.upi}</div>
+            <div class="flex gap-1">
+                <button onclick="processReq('${d.id}','${r.phone}',${r.amt},'${r.type}','APPROVE')" class="bg-emerald-600 px-2 py-1 rounded">OK</button>
+                <button onclick="processReq('${d.id}','${r.phone}',${r.amt},'${r.type}','REJECT')" class="bg-red-600 px-2 py-1 rounded">X</button>
+            </div>
+        </div>`;
+        if(r.type==='DEPOSIT') document.getElementById('admin-dep-list').innerHTML += html;
+        else document.getElementById('admin-wit-list').innerHTML += html;
+    });
+    uSnap.forEach(d => {
+        const u = d.data();
+        document.getElementById('admin-user-list').innerHTML += `<div class="p-3 glass mb-2 flex justify-between items-center text-[9px]">
+            <span>${u.name} (${u.phone}) <br> <b class="text-blue-400">₹${u.balance.toFixed(2)}</b></span>
+            <div class="flex gap-1">
+                <button onclick="openFundMod('${u.phone}', 'add')" class="bg-blue-600 px-2 py-1 rounded">ADD</button>
+                <button onclick="openFundMod('${u.phone}', 'cut')" class="bg-red-600 px-2 py-1 rounded">CUT</button>
+            </div>
+        </div>`;
+    });
+};
+
+window.openFundMod = (ph, type) => {
+    window.currentTask = 'ADJUST_FUND';
+    window.adminTaskData = { ph, type };
+    document.getElementById('input-pin').value = "";
+    document.getElementById('pin-modal').classList.remove('hidden');
+};
+
+window.processReq = async (id, ph, amt, type, action) => {
+    const q = query(collection(db, "history"), where("reqId", "==", id));
+    const hSnap = await getDocs(q);
+    if(action === 'APPROVE') {
+        if(type === 'DEPOSIT') await updateDoc(doc(db, "users", ph), { balance: increment(amt) });
+        hSnap.forEach(async (h) => { await updateDoc(h.ref, { status: 'SUCCESS' }); });
+    } else {
+        if(type === 'WITHDRAW') await updateDoc(doc(db, "users", ph), { balance: increment(amt) });
+        hSnap.forEach(async (h) => { await updateDoc(h.ref, { status: 'FAILED' }); });
+    }
+    await deleteDoc(doc(db, "requests", id)); loadAdminData();
+};
+
+window.handleAuth = async (type) => {
+    const name = document.getElementById('auth-name').value;
+    const phone = document.getElementById('auth-phone').value;
+    const pin = document.getElementById('auth-pin').value;
+    if(type === 'reg') await setDoc(doc(db, "users", phone), { name, phone, pin, balance: 0 });
+    const user = await getDoc(doc(db, "users", phone));
+    if(user.exists() && user.data().pin === pin) { localStorage.setItem('ultra_user', JSON.stringify(user.data())); location.reload(); }
+    else alert("Login Failed");
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+    if(!currentUser) showScreen('auth-screen');
+    else {
+        showScreen('main-dashboard');
+        onSnapshot(doc(db, "users", currentUser.phone), (d) => {
+            if(d.exists()) {
+                document.querySelectorAll('.val-bal').forEach(el => el.innerText = "₹" + d.data().balance.toFixed(2));
+                window.userPin = d.data().pin;
+            }
+        });
+    }
+});
+</script>
+
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;800&display=swap');
+body { font-family: 'Plus Jakarta Sans', sans-serif; background: #070a0f; color: white; -webkit-tap-highlight-color: transparent; }
+.glass { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); border-radius: 20px; }
+.blue-grad { background: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%); }
+.tap:active { transform: scale(0.96); }
+.app-screen { min-height: 100vh; width: 100%; }
+</style>
+</head>
+<body class="max-w-md mx-auto">
+
+<div id="main-dashboard" class="app-screen hidden pb-24">
+    <header class="p-6 flex justify-between items-center">
+        <div onclick="document.getElementById('sidebar').classList.remove('-translate-x-full')" class="w-10 h-10 glass flex items-center justify-center tap"><i class="fa-solid fa-bars-staggered text-blue-500"></i></div>
+        <h1 class="text-[9px] font-black tracking-[0.3em] text-blue-500 italic uppercase">KING WALLET</h1>
+        <div onclick="window.currentTask='ADMIN'; document.getElementById('pin-modal').classList.remove('hidden')" class="w-10 h-10 bg-blue-600/10 rounded-xl flex items-center justify-center tap text-blue-500"><i class="fa-solid fa-cog text-xs"></i></div>
+    </header>
+    <div class="px-6 space-y-6 text-center">
+        <div class="blue-grad p-8 rounded-[2.5rem] shadow-2xl"><p class="text-[8px] font-black opacity-60 uppercase italic">Balance</p><h1 class="val-bal text-4xl font-black italic">₹0.00</h1></div>
+        <div class="grid grid-cols-4 gap-2">
+            <div onclick="showScreen('add-fund')" class="tap"><div class="w-11 h-11 bg-blue-600 rounded-xl flex items-center justify-center mb-1 mx-auto"><i class="fa-solid fa-plus text-xs"></i></div><p class="text-[6px] uppercase font-black">Deposit</p></div>
+            <div onclick="showScreen('withdraw-screen')" class="tap"><div class="w-11 h-11 bg-emerald-600 rounded-xl flex items-center justify-center mb-1 mx-auto"><i class="fa-solid fa-bank text-xs"></i></div><p class="text-[6px] uppercase font-black">Bank</p></div>
+            <div onclick="showScreen('pay-screen')" class="tap"><div class="w-11 h-11 bg-purple-600 rounded-xl flex items-center justify-center mb-1 mx-auto"><i class="fa-solid fa-paper-plane text-xs"></i></div><p class="text-[6px] uppercase font-black">Send</p></div>
+            <div onclick="showScreen('history-screen')" class="tap"><div class="w-11 h-11 bg-indigo-600 rounded-xl flex items-center justify-center mb-1 mx-auto"><i class="fa-solid fa-history text-xs"></i></div><p class="text-[6px] uppercase font-black">Passbook</p></div>
+        </div>
+        <button onclick="showScreen('bulk-screen')" class="w-full glass p-5 flex justify-between items-center border-l-4 border-blue-500 tap">
+            <div class="flex items-center gap-3"><i class="fa-solid fa-layer-group text-blue-500"></i><span class="text-[10px] font-black uppercase italic">Bulk Payment Mode</span></div>
+        </button>
+    </div>
+</div>
+
+<div id="sidebar" class="fixed inset-y-0 left-0 w-72 bg-[#070a0f] z-[1000] border-r border-white/5 transform -translate-x-full transition-transform duration-300">
+    <div class="p-8 border-b border-white/5 flex justify-between items-center"><h2 class="font-black text-xl italic text-blue-500 uppercase">KING WALLET</h2><div onclick="document.getElementById('sidebar').classList.add('-translate-x-full')" class="w-8 h-8 glass flex items-center justify-center"><i class="fa-solid fa-xmark"></i></div></div>
+    <div class="p-6 space-y-4">
+        <div onclick="showScreen('api-screen')" class="p-4 glass flex items-center gap-3 text-[10px] font-black text-blue-400 uppercase italic"><i class="fa-solid fa-key"></i> Merchant API</div>
+        <div onclick="showScreen('pin-screen')" class="p-4 glass flex items-center gap-3 text-[10px] font-black text-purple-400 uppercase italic"><i class="fa-solid fa-lock"></i> Change PIN</div>
+        <div onclick="showScreen('bot-screen')" class="p-4 glass flex items-center gap-3 text-[10px] font-black text-yellow-500 uppercase italic"><i class="fa-solid fa-bell"></i> Connect Bot</div>
+        <a href="https://t.me/K_W_OFFICIAL" target="_blank" class="p-4 glass block text-[10px] font-black text-emerald-400 uppercase text-center italic">Official Channel</a>
+        <a href="https://t.me/KING_WALLET_SUPPORT" target="_blank" class="p-4 glass block text-[10px] font-black text-blue-500 text-center uppercase">Support Help</a>
+        <div onclick="localStorage.clear(); location.reload();" class="p-4 text-[10px] font-black text-red-500 text-center uppercase">Logout</div>
+    </div>
+</div>
+
+<div id="pin-modal" class="fixed inset-0 bg-black/95 z-[5000] hidden flex items-center justify-center p-6">
+    <div class="bg-[#1c222d] w-full rounded-[2rem] p-8 text-center border border-white/5">
+        <input id="input-pin" type="number" readonly placeholder="••••" class="w-full bg-transparent p-5 mb-4 text-center text-3xl font-black text-blue-400 outline-none">
+        <div class="grid grid-cols-3 gap-3">
+            <button onclick="document.getElementById('input-pin').value+='1'" class="h-12 glass">1</button>
+            <button onclick="document.getElementById('input-pin').value+='2'" class="h-12 glass">2</button>
+            <button onclick="document.getElementById('input-pin').value+='3'" class="h-12 glass">3</button>
+            <button onclick="document.getElementById('input-pin').value+='4'" class="h-12 glass">4</button>
+            <button onclick="document.getElementById('input-pin').value+='5'" class="h-12 glass">5</button>
+            <button onclick="document.getElementById('input-pin').value+='6'" class="h-12 glass">6</button>
+            <button onclick="document.getElementById('input-pin').value+='7'" class="h-12 glass">7</button>
+            <button onclick="document.getElementById('input-pin').value+='8'" class="h-12 glass">8</button>
+            <button onclick="document.getElementById('input-pin').value+='9'" class="h-12 glass">9</button>
+            <button onclick="document.getElementById('input-pin').value=''" class="h-12 text-red-500">C</button>
+            <button onclick="document.getElementById('input-pin').value+='0'" class="h-12 glass">0</button>
+            <button onclick="handlePIN()" class="h-12 bg-blue-600 rounded-xl font-black">OK</button>
+        </div>
+    </div>
+</div>
+
+<div id="admin-panel" class="app-screen hidden p-6 space-y-6">
+    <button onclick="showScreen('main-dashboard')"><i class="fa-solid fa-arrow-left"></i></button>
+    <div class="glass p-4 space-y-2"><h3 class="text-[10px] font-black uppercase text-blue-400">Deposit Requests</h3><div id="admin-dep-list"></div></div>
+    <div class="glass p-4 space-y-2"><h3 class="text-[10px] font-black uppercase text-yellow-500">Withdraw Requests (UPI)</h3><div id="admin-wit-list"></div></div>
+    <div class="glass p-4 space-y-2"><h3 class="text-[10px] font-black uppercase text-emerald-500">Manual Control</h3><div id="admin-user-list"></div></div>
+</div>
+
+<div id="bulk-screen" class="app-screen hidden p-6 space-y-4">
+    <button onclick="showScreen('main-dashboard')"><i class="fa-solid fa-arrow-left"></i></button>
+    <h2 class="font-black text-xl uppercase italic pt-10">Bulk Payment</h2>
+    <textarea placeholder="Format: 99xxxxxx, 100" class="w-full h-40 glass p-4 text-[10px] outline-none"></textarea>
+    <button class="w-full blue-grad py-4 rounded-xl font-black uppercase">Process Bulk</button>
+</div>
+
+<div id="pay-screen" class="app-screen hidden p-6 space-y-4">
+    <button onclick="showScreen('main-dashboard')"><i class="fa-solid fa-arrow-left"></i></button>
+    <h2 class="font-black text-xl uppercase italic">Send Funds</h2>
+    <input id="pay-phone" oninput="checkReceiver(this.value)" type="number" placeholder="Receiver Mobile" class="w-full glass p-4 text-xs outline-none">
+    <div id="receiver-name-display"></div>
+    <input id="pay-amt" type="number" placeholder="Amount" class="w-full glass p-4 text-xs outline-none">
+    <button onclick="window.currentTask='PAY'; window.payData={phone:document.getElementById('pay-phone').value, amt:document.getElementById('pay-amt').value}; document.getElementById('pin-modal').classList.remove('hidden')" class="w-full blue-grad py-4 rounded-xl font-black uppercase italic">Send Money</button>
+</div>
+
+<div id="add-fund" class="app-screen hidden p-6 text-center space-y-4">
+    <button onclick="showScreen('main-dashboard')"><i class="fa-solid fa-arrow-left"></i></button>
+    <div class="glass p-6 space-y-4">
+        <img src="https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=upi://pay?pa=kingdipak@naviaxis" class="mx-auto rounded-2xl">
+        <p class="text-blue-500 font-bold text-[10px]">kingdipak@naviaxis</p>
+        <input id="dep-amt" type="number" placeholder="Min ₹10" class="w-full glass p-4 text-xs outline-none">
+        <input id="dep-utr" type="number" placeholder="12 Digit UTR" class="w-full glass p-4 text-xs outline-none">
+        <button onclick="window.currentTask='DEPOSIT'; document.getElementById('pin-modal').classList.remove('hidden')" class="w-full blue-grad py-4 rounded-xl font-black uppercase">Submit Deposit</button>
+    </div>
+</div>
+
+<div id="withdraw-screen" class="app-screen hidden p-6 space-y-4">
+    <button onclick="showScreen('main-dashboard')"><i class="fa-solid fa-arrow-left"></i></button>
+    <h2 class="font-black text-xl uppercase italic">Withdraw Fund</h2>
+    <input id="withdraw-upi" type="text" placeholder="UPI ID" class="w-full glass p-4 text-xs outline-none">
+    <input id="withdraw-amt" type="number" placeholder="Min ₹10" class="w-full glass p-4 text-xs outline-none">
+    <button onclick="window.currentTask='WITHDRAW'; document.getElementById('pin-modal').classList.remove('hidden')" class="w-full blue-grad py-4 rounded-xl font-black uppercase">Withdraw Now</button>
+</div>
+
+<div id="history-screen" class="app-screen hidden p-6">
+    <button onclick="showScreen('main-dashboard')"><i class="fa-solid fa-arrow-left"></i></button>
+    <h2 class="font-black italic text-xl mt-4 mb-4">Passbook</h2>
+    <div id="history-list"></div>
+</div>
+
+<div id="receipt-modal" class="fixed inset-0 bg-black/90 z-[6000] hidden flex items-center justify-center p-6">
+    <div class="bg-[#1c222d] w-full rounded-3xl p-8 border border-white/10 text-center">
+        <h2 id="rcp-type" class="font-black uppercase text-blue-500"></h2>
+        <h1 id="rcp-amt" class="text-4xl font-black my-2 italic"></h1>
+        <div class="text-[10px] space-y-2 text-left opacity-80">
+            <div class="flex justify-between"><span>To:</span><span id="rcp-to"></span></div>
+            <div class="flex justify-between"><span>ID:</span><span id="rcp-id"></span></div>
+            <div class="flex justify-between"><span>Status:</span><span id="rcp-status" class="text-emerald-400"></span></div>
+        </div>
+        <button onclick="document.getElementById('receipt-modal').classList.add('hidden')" class="w-full bg-white/10 mt-6 py-3 rounded-xl font-black uppercase">Close</button>
+    </div>
+</div>
+
+<div id="bot-screen" class="app-screen hidden p-8 flex flex-col justify-center text-center">
+    <button onclick="showScreen('main-dashboard')" class="text-left mb-6"><i class="fa-solid fa-arrow-left"></i></button>
+    <h2 class="text-xl font-black italic mb-4 uppercase text-yellow-500">Connect Bot</h2>
+    <input id="user-tg-id" type="number" placeholder="Telegram User ID" class="w-full glass p-5 mb-4 text-center">
+    <button onclick="saveTgId()" class="blue-grad p-4 rounded-xl font-black uppercase">Save</button>
+</div>
+
+<div id="auth-screen" class="app-screen hidden p-8 flex flex-col justify-center text-center space-y-4">
+    <h1 class="text-4xl font-black italic text-blue-500 uppercase">KING WALLET</h1>
+    <input id="auth-name" type="text" placeholder="Full Name" class="w-full glass p-4 text-xs outline-none">
+    <input id="auth-phone" type="number" placeholder="Mobile" class="w-full glass p-4 text-xs outline-none">
+    <input id="auth-pin" type="number" placeholder="PIN" class="w-full glass p-4 text-xs text-center outline-none">
+    <div class="grid grid-cols-2 gap-4"><button onclick="handleAuth('login')" class="bg-white/5 py-4 rounded-xl font-black uppercase">Login</button><button onclick="handleAuth('reg')" class="blue-grad py-4 rounded-xl font-black uppercase">Join</button></div>
+</div>
+
+<div id="pin-screen" class="app-screen hidden p-8 flex flex-col justify-center text-center">
+    <button onclick="showScreen('main-dashboard')" class="text-left mb-6"><i class="fa-solid fa-arrow-left"></i></button>
+    <h2 class="text-xl font-black italic mb-4 uppercase">Change PIN</h2>
+    <input id="new-pin-val" type="number" placeholder="New 4 Digit PIN" class="w-full glass p-5 mb-4 text-center">
+    <button onclick="updatePIN()" class="blue-grad p-4 rounded-xl font-black uppercase">Update</button>
+</div>
+
+<div id="api-screen" class="app-screen hidden p-8 flex flex-col justify-center text-center">
+    <button onclick="showScreen('main-dashboard')" class="text-left mb-6"><i class="fa-solid fa-arrow-left"></i></button>
+    <h2 class="text-xl font-black italic mb-4 uppercase">API Key</h2>
+    <input id="my-api-key" type="text" readonly class="w-full glass p-5 mb-4 text-center text-blue-500">
+    <button onclick="navigator.clipboard.writeText(document.getElementById('my-api-key').value); alert('Copied!')" class="blue-grad p-4 rounded-xl font-black uppercase">Copy</button>
+</div>
+
+</body>
+</html>
